@@ -1061,6 +1061,204 @@ def annotate_horizontal_bars(ax, values: Iterable[float]) -> None:
         )
 
 
+def generate_anomaly_score_figure(risk_users: pd.DataFrame, path: Path) -> bool:
+    """Render a zoomed Top-20 anomaly chart with exact score labels."""
+    if risk_users.empty:
+        return False
+
+    use_chart_theme()
+    plot_df = risk_users.head(20).sort_values("risk_score", ascending=True)
+    fig, ax = plt.subplots(figsize=(10, 7))
+    family = COLOR_FAMILIES["orange"]
+    sns.barplot(
+        data=plot_df,
+        x="risk_score",
+        y="user",
+        color=family["base"],
+        edgecolor=family["dark"],
+        linewidth=1.0,
+        ax=ax,
+    )
+
+    min_score = float(plot_df["risk_score"].min())
+    max_score = float(plot_df["risk_score"].max())
+    score_span = max_score - min_score
+    if score_span > 0:
+        left_padding = max(score_span * 0.18, abs(min_score) * 0.002, 0.002)
+        right_padding = max(score_span * 0.32, abs(max_score) * 0.003, 0.004)
+    else:
+        left_padding = right_padding = max(abs(max_score) * 0.01, 0.01)
+    ax.set_xlim(min_score - left_padding, max_score + right_padding)
+    ax.xaxis.set_major_formatter(mticker.FormatStrFormatter("%.3f"))
+
+    label_padding = max(score_span * 0.025, 0.0005)
+    for patch in ax.patches:
+        score = patch.get_width()
+        ax.text(
+            score + label_padding,
+            patch.get_y() + patch.get_height() / 2,
+            f"{score:.3f}",
+            va="center",
+            ha="left",
+            fontsize=8,
+            color=TOKENS["ink"],
+        )
+
+    ax.set_xlabel("Composite anomaly score (zoomed scale)")
+    ax.set_ylabel("User")
+    add_chart_header(
+        fig,
+        ax,
+        "Top 20 users by anomaly score",
+        "The zoomed axis highlights small score differences; labels show exact composite scores.",
+    )
+    save_figure(fig, path)
+    return True
+
+
+def generate_communication_network_figure(
+    network_metrics: pd.DataFrame,
+    edge_weights: pd.DataFrame,
+    path: Path,
+    network_plot_nodes: int = 100,
+) -> bool:
+    """Render a readable overview of the strongest links among active users."""
+    if network_metrics.empty or edge_weights.empty:
+        return False
+
+    use_chart_theme()
+    node_count = min(max(int(network_plot_nodes), 1), len(network_metrics))
+    top_metrics = network_metrics.sort_values("weighted_degree", ascending=False).head(node_count).copy()
+    top_nodes = top_metrics["user"].tolist()
+    top_node_set = set(top_nodes)
+    plot_edges = edge_weights[
+        edge_weights["sender"].isin(top_node_set)
+        & edge_weights["recipient"].isin(top_node_set)
+        & edge_weights["sender"].ne(edge_weights["recipient"])
+    ].copy()
+    if plot_edges.empty:
+        return False
+
+    # The chart is visually undirected, so merge reciprocal email flows first.
+    sender_values = plot_edges["sender"].astype(str).to_numpy()
+    recipient_values = plot_edges["recipient"].astype(str).to_numpy()
+    undirected_edges = pd.DataFrame(
+        {
+            "source": np.where(sender_values <= recipient_values, sender_values, recipient_values),
+            "target": np.where(sender_values <= recipient_values, recipient_values, sender_values),
+            "weight": pd.to_numeric(plot_edges["weight"], errors="coerce").fillna(0).to_numpy(),
+        }
+    )
+    undirected_edges = (
+        undirected_edges.groupby(["source", "target"], as_index=False)["weight"]
+        .sum()
+        .sort_values("weight", ascending=False)
+        .reset_index(drop=True)
+    )
+    if undirected_edges.empty:
+        return False
+
+    # Keep enough strong links to preserve the main network structure without
+    # restoring the unreadable all-edge hairball.
+    strongest_count = min(len(undirected_edges), max(220, int(node_count * 2.8)))
+    display_edges = undirected_edges.head(strongest_count)
+
+    graph = nx.Graph()
+    for source, target, weight in display_edges[["source", "target", "weight"]].itertuples(index=False):
+        graph.add_edge(source, target, weight=float(weight))
+
+    try:
+        communities = sorted(
+            nx.community.greedy_modularity_communities(graph, weight="weight"),
+            key=len,
+            reverse=True,
+        )
+    except Exception:
+        communities = [set(top_nodes)]
+    community_lookup: dict[str, int] = {}
+    for community_index, community in enumerate(communities):
+        for node in community:
+            community_lookup[node] = community_index
+    palette = [
+        COLOR_FAMILIES["blue"]["base"],
+        COLOR_FAMILIES["orange"]["base"],
+        COLOR_FAMILIES["olive"]["base"],
+        COLOR_FAMILIES["pink"]["base"],
+        COLOR_FAMILIES["gold"]["base"],
+        NEUTRAL_MARKS["base"],
+    ]
+    node_colors = [palette[community_lookup.get(node, 0) % len(palette)] for node in graph.nodes()]
+
+    metric_lookup = top_metrics.set_index("user")["weighted_degree"].to_dict()
+    weighted_values = np.array([float(metric_lookup.get(node, 0)) for node in graph.nodes()])
+    log_node_values = np.log1p(weighted_values)
+    node_span = float(log_node_values.max() - log_node_values.min())
+    node_norm = (log_node_values - log_node_values.min()) / node_span if node_span > 0 else np.zeros_like(log_node_values)
+    node_sizes = (140 + node_norm * 900).tolist()
+
+    edge_values = np.array([float(data.get("weight", 1)) for _, _, data in graph.edges(data=True)])
+    log_edge_values = np.log1p(edge_values)
+    edge_span = float(log_edge_values.max() - log_edge_values.min())
+    edge_norm = (log_edge_values - log_edge_values.min()) / edge_span if edge_span > 0 else np.zeros_like(log_edge_values)
+    edge_widths = (0.45 + edge_norm * 2.2).tolist()
+
+    fig, ax = plt.subplots(figsize=(13.5, 8.5))
+    fig.subplots_adjust(left=0.035, right=0.75, top=0.88, bottom=0.04)
+    pos = nx.spring_layout(graph, seed=42, k=0.26, iterations=220, weight="weight")
+    nx.draw_networkx_edges(
+        graph,
+        pos,
+        ax=ax,
+        width=edge_widths,
+        alpha=0.38,
+        edge_color=NEUTRAL_MARKS["mid"],
+    )
+    nx.draw_networkx_nodes(
+        graph,
+        pos,
+        ax=ax,
+        node_size=node_sizes,
+        node_color=node_colors,
+        edgecolors=NEUTRAL_MARKS["dark"],
+        linewidths=0.8,
+        alpha=0.94,
+    )
+
+    labelled_metrics = top_metrics[top_metrics["user"].isin(graph.nodes())].head(12).reset_index(drop=True)
+    rank_labels = {row.user: str(index + 1) for index, row in labelled_metrics.iterrows()}
+    nx.draw_networkx_labels(
+        graph,
+        pos,
+        labels=rank_labels,
+        font_size=7,
+        font_weight="bold",
+        font_color=TOKENS["ink"],
+        ax=ax,
+    )
+    ax.set_axis_off()
+
+    fig.text(0.055, 0.965, "Communication network among top active users", ha="left", va="top", fontsize=15, fontweight="semibold", color=TOKENS["ink"])
+    fig.text(
+        0.055,
+        0.928,
+        f"Top {node_count} users screened; {graph.number_of_nodes()} connected users and {len(display_edges)} strongest internal links shown. Size indicates strength; color indicates community.",
+        ha="left",
+        va="top",
+        fontsize=9,
+        color=TOKENS["muted"],
+    )
+    fig.text(0.78, 0.84, "Highest weighted degree", ha="left", va="top", fontsize=11, fontweight="semibold", color=TOKENS["ink"])
+    fig.text(0.965, 0.84, "Strength", ha="right", va="top", fontsize=8, color=TOKENS["muted"])
+    for index, row in labelled_metrics.iterrows():
+        y = 0.795 - index * 0.048
+        short_name = str(row["user"]).replace("@enron.com", "")
+        fig.text(0.78, y, f"{index + 1:>2}.  {short_name}", ha="left", va="center", fontsize=8.5, color=TOKENS["ink"])
+        fig.text(0.965, y, f"{float(row['weighted_degree']):,.0f}", ha="right", va="center", fontsize=8.5, color=TOKENS["muted"])
+
+    save_figure(fig, path)
+    return True
+
+
 def generate_figures(
     clean: pd.DataFrame,
     edges: pd.DataFrame,
@@ -1143,24 +1341,8 @@ def generate_figures(
         save_figure(fig, path)
         paths["weekday_vs_weekend"] = str(path)
 
-    if not risk_users.empty:
-        plot_df = risk_users.head(20).sort_values("risk_score", ascending=True)
-        fig, ax = plt.subplots(figsize=(10, 7))
-        family = COLOR_FAMILIES["orange"]
-        sns.barplot(
-            data=plot_df,
-            x="risk_score",
-            y="user",
-            color=family["base"],
-            edgecolor=family["dark"],
-            linewidth=1.0,
-            ax=ax,
-        )
-        ax.set_xlabel("Composite anomaly score")
-        ax.set_ylabel("User")
-        add_chart_header(fig, ax, "Top 20 users by anomaly score", "Scores combine Isolation Forest output with statistical rule flags.")
-        path = figures_dir / "top20_anomaly_scores.png"
-        save_figure(fig, path)
+    path = figures_dir / "top20_anomaly_scores.png"
+    if generate_anomaly_score_figure(risk_users, path):
         paths["top20_anomaly_scores"] = str(path)
 
     if not risk_keyword_stats.empty:
@@ -1186,63 +1368,9 @@ def generate_figures(
         save_figure(fig, path)
         paths["risk_keyword_frequency"] = str(path)
 
-    if not edge_weights.empty and not network_metrics.empty:
-        top_nodes = network_metrics.sort_values("weighted_degree", ascending=False)["user"].head(network_plot_nodes).tolist()
-        plot_edges = edge_weights[edge_weights["sender"].isin(top_nodes) & edge_weights["recipient"].isin(top_nodes)]
-        graph = nx.DiGraph()
-        graph.add_nodes_from(top_nodes)
-        for sender, recipient, weight in plot_edges[["sender", "recipient", "weight"]].itertuples(index=False):
-            graph.add_edge(sender, recipient, weight=int(weight))
-        if graph.number_of_edges() > 0:
-            fig, ax = plt.subplots(figsize=(12, 9))
-            undirected = graph.to_undirected()
-            pos = nx.spring_layout(undirected, seed=42, k=0.35, iterations=60, weight="weight")
-            weighted_degree = dict(graph.degree(weight="weight"))
-            node_sizes = [80 + min(weighted_degree.get(node, 0), 300) * 2 for node in graph.nodes()]
-            edge_widths = [0.25 + min(data.get("weight", 1), 30) / 10 for _, _, data in graph.edges(data=True)]
-            nx.draw_networkx_edges(graph, pos, ax=ax, width=edge_widths, alpha=0.24, edge_color=NEUTRAL_MARKS["mid"], arrows=False)
-            nx.draw_networkx_nodes(
-                graph,
-                pos,
-                ax=ax,
-                node_size=node_sizes,
-                node_color=COLOR_FAMILIES["blue"]["base"],
-                edgecolors=COLOR_FAMILIES["blue"]["dark"],
-                linewidths=0.8,
-                alpha=0.95,
-            )
-            label_nodes = network_metrics[network_metrics["user"].isin(top_nodes)].head(25)["user"].tolist()
-            nx.draw_networkx_labels(
-                graph,
-                pos,
-                labels={node: node for node in label_nodes},
-                font_size=6,
-                font_color=TOKENS["ink"],
-                ax=ax,
-            )
-            ax.set_axis_off()
-            fig.text(
-                0.08,
-                0.965,
-                "Communication network among top active users",
-                ha="left",
-                va="top",
-                fontsize=14,
-                fontweight="semibold",
-                color=TOKENS["ink"],
-            )
-            fig.text(
-                0.08,
-                0.935,
-                f"Nodes show the top {len(top_nodes)} users by weighted degree; line width reflects communication frequency.",
-                ha="left",
-                va="top",
-                fontsize=9,
-                color=TOKENS["muted"],
-            )
-            path = figures_dir / "communication_network_top100.png"
-            save_figure(fig, path)
-            paths["communication_network_top100"] = str(path)
+    path = figures_dir / "communication_network_top100.png"
+    if generate_communication_network_figure(network_metrics, edge_weights, path, network_plot_nodes):
+        paths["communication_network_top100"] = str(path)
 
     corr_cols = [
         "sent_count",
