@@ -13,7 +13,7 @@
 - 统计规则与 Isolation Forest 异常检测
 - 高频词、风险关键词、TF-IDF 文本分析
 - PNG 可视化图表生成
-- Markdown 分析报告草稿生成
+- 独立的 Markdown 分析报告生成脚本
 
 ## 项目结构
 
@@ -35,6 +35,7 @@ enron_risk_analysis/
 │   └── analysis_report.md
 │
 ├── main.py
+├── generate_report.py
 ├── requirements.txt
 └── README.md
 ```
@@ -71,6 +72,18 @@ python main.py --input_path ./data/enron_emails.csv --output_dir ./outputs
 
 ```bash
 python main.py --input_path ./data/maildir --output_dir ./outputs --timezone America/Chicago
+```
+
+数据分析完成后，使用独立脚本生成 Markdown 报告：
+
+```bash
+python generate_report.py --output_dir ./outputs
+```
+
+如需指定报告文件位置：
+
+```bash
+python generate_report.py --output_dir ./outputs --report_path ./outputs/analysis_report.md
 ```
 
 ## 字段自动适配逻辑
@@ -120,7 +133,7 @@ python main.py --help
 - `outputs/top_keywords.csv`：高频词与 TF-IDF 关键词
 - `outputs/risk_keywords_stats.csv`：风险关键词统计
 - `outputs/figures/*.png`：所有可视化图表
-- `outputs/analysis_report.md`：Markdown 分析报告草稿
+- `outputs/analysis_report.md`：由 `generate_report.py` 根据现有分析结果生成的 Markdown 报告
 - `outputs/run_metadata.json`：运行过程元数据
 
 ## 结果解释注意事项

@@ -9,7 +9,7 @@ This script supports three input shapes:
 
 The analysis produces cleaned data, communication edges, user features,
 network metrics, anomaly detection outputs, text keyword summaries, PNG charts,
-and a Markdown report.
+and reproducible analysis artifacts.
 """
 
 from __future__ import annotations
@@ -1414,223 +1414,6 @@ def save_csv(df: pd.DataFrame, path: Path) -> None:
     df.to_csv(path, index=False, encoding="utf-8-sig")
 
 
-def markdown_table(df: pd.DataFrame, columns: list[str], max_rows: int = 10) -> str:
-    if df.empty:
-        return "暂无可用数据。"
-    view = df.loc[:, [c for c in columns if c in df.columns]].head(max_rows).copy()
-    if view.empty:
-        return "暂无可用数据。"
-
-    def fmt(value):
-        if isinstance(value, (float, np.floating)):
-            if abs(value) >= 1000:
-                return f"{value:,.0f}"
-            return f"{value:.4f}".rstrip("0").rstrip(".")
-        if isinstance(value, (int, np.integer)):
-            return f"{value:,}"
-        text = str(value)
-        return text.replace("\n", " ").replace("|", "/")[:120]
-
-    headers = list(view.columns)
-    lines = ["| " + " | ".join(headers) + " |", "| " + " | ".join(["---"] * len(headers)) + " |"]
-    for _, row in view.iterrows():
-        lines.append("| " + " | ".join(fmt(row[col]) for col in headers) + " |")
-    return "\n".join(lines)
-
-
-def generate_report(
-    output_dir: Path,
-    input_metadata: dict,
-    clean_metadata: dict,
-    network_meta: dict,
-    text_meta: dict,
-    stats: dict,
-    user_features: pd.DataFrame,
-    network_metrics: pd.DataFrame,
-    risk_users: pd.DataFrame,
-    top_keywords: pd.DataFrame,
-    risk_keyword_stats: pd.DataFrame,
-) -> str:
-    total_emails = stats["total_emails"]
-    total_users = stats["total_users"]
-    total_edges = stats["total_edges"]
-    source_type = input_metadata.get("source_type", "unknown")
-    input_path = input_metadata.get("input_path", "")
-    source_type_display = str(source_type)
-    if clean_metadata.get("resume_from_outputs"):
-        source_type_display = (
-            f"{source_type}（本次从已有 clean_emails.csv 和 email_edges.csv 恢复生成后续输出；原始输入路径仍见上方）"
-        )
-
-    top_risk = risk_users.head(20).copy()
-    top_core = network_metrics.sort_values(["pagerank", "weighted_degree"], ascending=False).head(10)
-    top_bridge = network_metrics.sort_values("betweenness_centrality", ascending=False).head(10)
-
-    watched_users_text = []
-    for _, row in top_risk.head(5).iterrows():
-        reason = row.get("stat_rule_reasons", "")
-        if not reason:
-            reason = "Isolation Forest 综合特征分数较高"
-        watched_users_text.append(f"- `{row['user']}`：{reason}；综合异常分数 {row.get('risk_score', 0):.3f}。")
-    if not watched_users_text:
-        watched_users_text.append("- 暂无足够数据生成用户级异常排序。")
-
-    tfidf_note = ""
-    if text_meta.get("keyword_sampled") or text_meta.get("tfidf_sampled"):
-        tfidf_note = f"为控制内存使用，高频词与 TF-IDF 对 {text_meta.get('keyword_docs', text_meta.get('tfidf_docs', 0)):,} 封非空文本邮件进行固定随机抽样；风险关键词统计仍按清洗数据逐条匹配。"
-    else:
-        tfidf_note = f"高频词与 TF-IDF 使用 {text_meta.get('tfidf_docs', 0):,} 封非空文本邮件。"
-
-    centrality_note = (
-        "网络中心性在完整网络上计算。"
-        if network_meta.get("centrality_scope") == "full_graph"
-        else f"为避免大规模图计算过慢，betweenness/closeness 在 weighted_degree 最高的 {network_meta.get('centrality_limit')} 个节点子图上计算，其余节点记为 0。"
-    )
-    if clean_metadata.get("resume_from_outputs"):
-        cleaning_stats_block = f"""- 本次为恢复运行，后续产物从已有 `clean_emails.csv` 和 `email_edges.csv` 继续生成，未重新解析原始 ZIP/TAR。
-- 当前清洗后记录数：{clean_metadata.get('clean_rows', 0):,}
-- 详细删除分项以首次完整解析时的日志和中间结果为准；恢复运行不会重复计算这些删除分项。"""
-    else:
-        cleaning_stats_block = f"""- 原始记录数：{clean_metadata.get('raw_rows', 0):,}
-- 缺失发件人删除：{clean_metadata.get('missing_sender_rows_removed', 0):,}
-- 无效日期删除：{clean_metadata.get('invalid_date_rows', 0):,}
-- 异常日期范围删除：{clean_metadata.get('out_of_range_date_rows', 0):,}
-- 重复邮件删除：{clean_metadata.get('duplicate_rows_removed', 0):,}"""
-
-    report = f"""# 基于 Enron 邮件数据的企业内部风险与异常行为分析
-
-## 摘要
-
-本项目围绕 Enron 邮件通信数据构建了一套企业内部风险与异常行为分析流程，覆盖数据清洗、通信边构建、用户行为画像、通信网络分析、文本关键词分析和异常检测。清洗后共得到 **{total_emails:,}** 封邮件、**{total_users:,}** 个用户节点和 **{total_edges:,}** 条通信边。
-
-需要强调的是，本报告中的“异常用户”或“风险线索”仅表示数据层面值得进一步关注的现象，例如邮件量显著偏高、非工作时间活跃、网络中心性较高或风险关键词较多。它不代表真实违规、欺诈或内部威胁结论。
-
-## 数据说明
-
-- 输入路径：`{input_path}`
-- 自动识别的数据类型：`{source_type_display}`
-- 清洗后邮件数：{total_emails:,}
-- 用户数：{total_users:,}
-- 通信边数：{total_edges:,}
-
-本程序支持多类输入：CSV/XLSX 表格、maildir 原始邮件目录、TAR 邮件归档，以及包含表格、maildir 或 TAR 的 ZIP 压缩包。字段名不一致时，程序会将常见字段名自动映射到 `from`、`to`、`cc`、`bcc`、`date`、`subject`、`body`、`folder`、`message_id`。如果表格中存在 Kaggle Enron 常见的原始 `message` 字段，程序会进一步解析邮件头和正文。
-
-## 数据清洗过程
-
-1. 统一字段名并补齐缺失字段。
-2. 从发件人、收件人、抄送和密送字段中提取邮箱地址，多个收件人用分号标准化。
-3. 解析日期并过滤无法解析或超出设定范围的日期。
-4. 删除缺失发件人的记录。
-5. 优先按 `message_id` 去重；缺失 `message_id` 时按发件人、收件人、日期、主题和正文组合去重。
-6. 将一封邮件的多个收件人拆分为多条通信边。
-
-清洗统计：
-
-{cleaning_stats_block}
-
-## 分析问题设计
-
-本项目关注四类问题：
-
-1. 哪些用户在邮件通信中最活跃？
-2. 邮件活动是否集中在某些月份、周末或非工作时间？
-3. 哪些用户在通信网络中处于核心或桥接位置？
-4. 哪些用户在行为特征、网络特征和风险关键词上呈现叠加异常线索？
-
-## 方法设计
-
-- 基础统计：统计发件、收件、月度趋势、工作日/周末和工作时间/非工作时间邮件量。
-- 用户画像：为每个用户构建发件量、收件量、联系人数量、活跃天数、非工作时间比例、文本长度和风险关键词等特征。
-- 网络分析：使用 NetworkX 构建有向加权邮件网络，边权重为通信次数。{centrality_note}
-- 异常检测：结合统计规则和 Isolation Forest。统计规则用于标记单项显著偏高的指标；Isolation Forest 用于从多维特征中识别整体异常模式。
-- 文本分析：统计高频词、风险关键词频率和 TF-IDF 重要词。{tfidf_note}
-
-## 基础统计分析结果
-
-![每月邮件数量趋势](figures/monthly_email_trend.png)
-
-![发件数量 Top 20 用户](figures/top20_senders.png)
-
-![收件数量 Top 20 用户](figures/top20_recipients.png)
-
-![工作时间与非工作时间邮件数量对比](figures/worktime_vs_offhour.png)
-
-![周末与工作日邮件数量对比](figures/weekday_vs_weekend.png)
-
-发件数量 Top 10：
-
-{markdown_table(stats['top_sent'], ['from', 'sent_count'], max_rows=10)}
-
-收件数量 Top 10：
-
-{markdown_table(stats['top_received'], ['recipient', 'received_count'], max_rows=10)}
-
-## 通信网络分析结果
-
-![通信网络图](figures/communication_network_top100.png)
-
-核心用户可从 weighted_degree 和 PageRank 观察，桥接用户可从 betweenness centrality 观察。核心用户通常代表通信规模大或处在网络重要位置的人；桥接用户可能连接不同通信群体，适合进一步结合岗位、部门和时间线审查。
-
-核心用户 Top 10：
-
-{markdown_table(top_core, ['user', 'weighted_degree', 'degree', 'pagerank'], max_rows=10)}
-
-桥接用户 Top 10：
-
-{markdown_table(top_bridge, ['user', 'betweenness_centrality', 'weighted_degree', 'degree'], max_rows=10)}
-
-## 文本分析结果
-
-![风险关键词词频图](figures/risk_keyword_frequency.png)
-
-风险关键词统计 Top 10：
-
-{markdown_table(risk_keyword_stats, ['keyword', 'occurrence_count', 'email_count', 'user_count'], max_rows=10)}
-
-高频词与 TF-IDF 关键词 Top 20：
-
-{markdown_table(top_keywords, ['keyword', 'count', 'tfidf_score'], max_rows=20)}
-
-文本分析使用简单英文分词、停用词过滤和关键词匹配。风险关键词包括 legal、lawsuit、investigation、fraud、confidential、secret、delete、audit、SEC 等。关键词出现只能说明相关语义值得检查，不能单独说明存在违规行为。
-
-## 异常用户识别结果
-
-![用户异常分数 Top 20](figures/top20_anomaly_scores.png)
-
-![用户特征相关性热力图](figures/user_feature_correlation_heatmap.png)
-
-异常用户 Top 20：
-
-{markdown_table(top_risk, ['user', 'risk_score', 'anomaly_score', 'is_anomaly', 'stat_rule_count', 'stat_rule_reasons'], max_rows=20)}
-
-## 风险线索解释
-
-以下用户在本次数据分析中值得进一步关注，但这不是违规判断：
-
-{chr(10).join(watched_users_text)}
-
-建议后续结合真实组织信息进一步判断这些线索是否合理，例如岗位职责、项目周期、是否负责跨部门协调、是否处于诉讼或审计相关岗位、是否存在公开事件时间线等。单纯的邮件量高或中心性高，可能只是岗位职责导致。
-
-## 局限性
-
-1. 本数据集没有真实内部威胁标签，因此不能用准确率、召回率等监督学习指标评价模型效果。
-2. Enron 邮件数据可能存在缺失、重复、历史备份偏差和邮件夹结构差异。
-3. 工作时间按周一至周五 9:00-18:00 定义，未必符合每个员工的真实工作制度。
-4. 风险关键词采用简单匹配，可能存在误报和漏报；例如法律、审计、SEC 等词可能出现在正常业务沟通中。
-5. 网络中心性是结构性指标，不代表动机或行为性质。
-6. Isolation Forest 是无监督异常检测，只能识别相对少见的行为模式，不能证明异常原因。
-
-## 总结与建议
-
-本项目形成了一套可复现的邮件风险线索挖掘流程：先清洗邮件并拆分通信边，再构建用户画像、网络指标和文本指标，最后通过统计规则与 Isolation Forest 综合识别值得进一步关注的用户。建议在正式研判时遵循“数据线索 + 业务背景 + 人工复核”的原则，避免仅凭模型分数做结论。
-
-后续可扩展方向包括：引入部门和职位信息、按重大事件时间线分段分析、使用主题模型或句向量提升文本理解能力、比较不同邮件文件夹的行为差异，以及加入真实标签后再进行监督学习评估。
-"""
-    path = output_dir / "analysis_report.md"
-    path.write_text(report, encoding="utf-8")
-    return report
-
-
 def optional_kmeans_topics(clean: pd.DataFrame, output_dir: Path, topic_count: int, max_docs: int) -> None:
     if clean.empty:
         return
@@ -1676,7 +1459,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
         required=True,
         help="Path to CSV/XLSX file, maildir folder, TAR/ZIP archive, or data directory.",
     )
-    parser.add_argument("--output_dir", default="./outputs", help="Directory for generated CSV, figures, and Markdown report.")
+    parser.add_argument("--output_dir", default="./outputs", help="Directory for generated CSV files, figures, and run metadata.")
     parser.add_argument("--timezone", default="UTC", help="Timezone used for work-hour analysis, e.g. UTC or America/Chicago.")
     parser.add_argument("--min_date", default="1998-01-01", help="Minimum valid email date, inclusive. Empty string disables lower bound.")
     parser.add_argument("--max_date", default="2004-12-31", help="Maximum valid email date, inclusive. Empty string disables upper bound.")
@@ -1824,7 +1607,8 @@ def main() -> None:
         network_plot_nodes=args.network_plot_nodes,
     )
 
-    log("Writing Markdown report")
+    log("Writing run metadata")
+    input_metadata["input_path"] = str(input_path)
     run_metadata = {
         "input": input_metadata,
         "cleaning": clean_metadata,
@@ -1838,24 +1622,12 @@ def main() -> None:
             "risk_users": str(output_dir / "risk_users.csv"),
             "top_keywords": str(output_dir / "top_keywords.csv"),
             "risk_keywords_stats": str(output_dir / "risk_keywords_stats.csv"),
-            "analysis_report": str(output_dir / "analysis_report.md"),
         },
     }
-    input_metadata["input_path"] = str(input_path)
-    generate_report(
-        output_dir=output_dir,
-        input_metadata=input_metadata,
-        clean_metadata=clean_metadata,
-        network_meta=network_meta,
-        text_meta=text_meta,
-        stats=stats,
-        user_features=user_features,
-        network_metrics=network_metrics,
-        risk_users=risk_users,
-        top_keywords=top_keywords,
-        risk_keyword_stats=risk_keyword_stats,
+    (output_dir / "run_metadata.json").write_text(
+        json.dumps(run_metadata, ensure_ascii=False, indent=2),
+        encoding="utf-8",
     )
-    (output_dir / "run_metadata.json").write_text(json.dumps(run_metadata, ensure_ascii=False, indent=2), encoding="utf-8")
 
     log(f"Done. Outputs written to {output_dir}")
 
