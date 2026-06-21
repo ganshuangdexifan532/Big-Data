@@ -1,0 +1,36 @@
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Raw archives and datasets
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.parquet
+enron_risk_analysis/data/
+
+# Large generated analysis tables
+enron_risk_analysis/outputs/clean_emails.csv
+enron_risk_analysis/outputs/email_edges.csv
+enron_risk_analysis/outputs/user_features.csv
+enron_risk_analysis/outputs/network_metrics.csv
+enron_risk_analysis/outputs/risk_users.csv
+
+# Local scratch files
+.docx_review/
+*.tmp
+*.log
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db
+
+基于Enron邮件数据的企业内部风险分析期末大作业任务书.docx
+可用数据/
+enron_risk_analysis/outputs/top_keywords.csv
+enron_risk_analysis/outputs/run_metadata.json
+enron_risk_analysis/outputs/risk_keywords_stats.csv
